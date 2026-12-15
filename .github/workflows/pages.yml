@@ -1,0 +1,63 @@
+name: Deploy packages to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write signing keys
+        env:
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
+          BUILD_KEY_APK_SEC: ${{ secrets.BUILD_KEY_APK_SEC }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys" public
+          cp -r static/* public/
+          [ -n "$BUILD_KEY" ] && printf '%s\n' "$BUILD_KEY" > "$RUNNER_TEMP/keys/build.key"
+          [ -n "$BUILD_KEY_APK_SEC" ] && printf '%s\n' "$BUILD_KEY_APK_SEC" > "$RUNNER_TEMP/keys/apk.pem"
+          exit 0
+
+      # apk/opkg-utils are Alpine-specific, so run the script in an Alpine container
+      - name: Generate package repositories
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work \
+            -v "$RUNNER_TEMP/keys:/keys:ro" -e GITHUB_TOKEN \
+            alpine:3.23 sh -ec '
+              apk add --no-cache curl jq bash python3 py3-cryptography openssl
+              apk add --no-cache opkg-utils --repository "https://dl-cdn.alpinelinux.org/alpine/edge/testing"
+              [ -s /keys/build.key ] && export BUILD_KEY=/keys/build.key
+              [ -s /keys/apk.pem ] && export BUILD_KEY_APK_SEC=/keys/apk.pem
+              ./gen_packages.sh
+            '
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
