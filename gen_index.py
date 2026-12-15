@@ -1,24 +1,44 @@
 #!/usr/bin/env python3
-"""Write a minimal index.html into every directory (Pages has no autoindex)."""
-import html
+"""Write nginx autoindex-style index.html into every directory (Pages has no autoindex)."""
 import sys
+from datetime import datetime, timezone
+from html import escape
 from pathlib import Path
+from urllib.parse import quote
+
+NAME_LEN = 50
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def entry(e: Path) -> str:
+    is_dir = e.is_dir()
+    name = e.name + ("/" if is_dir else "")
+    shown = name if len(name) <= NAME_LEN else name[: NAME_LEN - 3]
+    pad = " " * (NAME_LEN - len(name)) if len(name) < NAME_LEN else ""
+    tail = escape(shown, quote=False) + ("..&gt;" if len(name) > NAME_LEN else "")
+    st = e.stat()
+    t = datetime.fromtimestamp(st.st_mtime, timezone.utc)
+    date = f"{t.day:02d}-{MONTHS[t.month - 1]}-{t.year} {t:%H:%M}"
+    size = "-" if is_dir else str(st.st_size)
+    return f'<a href="{quote(name)}">{tail}</a>{pad} {date} {size:>20}\n'
+
+
+def render(d: Path, root: Path) -> str:
+    path = "/" + (d.relative_to(root).as_posix() + "/" if d != root else "")
+    items = [
+        p for p in d.iterdir()
+        if not p.name.startswith(".") and not (p.name == "index.html" and p.parent == d)
+    ]
+    items.sort(key=lambda p: (not p.is_dir(), p.name.encode()))
+    title = escape(path, quote=False)
+    out = (
+        f"<html>\n<head><title>Index of {title}</title></head>\n<body>\n"
+        f'<h1>Index of {title}</h1><hr><pre><a href="../">../</a>\n'
+    )
+    out += "".join(entry(p) for p in items)
+    return out + "</pre><hr></body>\n</html>\n"
+
 
 root = Path(sys.argv[1])
-for d in [root, *sorted(p for p in root.rglob("*") if p.is_dir())]:
-    rel = "/" + d.relative_to(root).as_posix() if d != root else "/"
-    rows = []
-    if d != root:
-        rows.append('<a href="../">../</a>')
-    for e in sorted(d.iterdir(), key=lambda p: (not p.is_dir(), p.name)):
-        if e.name == "index.html":
-            continue
-        name = e.name + ("/" if e.is_dir() else "")
-        size = "" if e.is_dir() else f"  {e.stat().st_size}"
-        rows.append(f'<a href="{html.escape(name)}">{html.escape(name)}</a>{size}')
-    body = "\n".join(rows)
-    (d / "index.html").write_text(
-        f"<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">"
-        f"<title>Index of {html.escape(rel)}</title></head>"
-        f"<body><h1>Index of {html.escape(rel)}</h1><pre>\n{body}\n</pre></body></html>\n"
-    )
+for d in [root, *(p for p in root.rglob("*") if p.is_dir())]:
+    (d / "index.html").write_text(render(d, root), encoding="utf-8")
